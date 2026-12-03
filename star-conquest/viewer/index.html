@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>星球争夺回放</title>
+<style>
+:root { --bg: #0a0d13; --panel: #131824; --line: #283246; --fg: #e8ecf3; --dim: #8a93a6; --hi: #8fb0ea; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); overflow: hidden;
+  font-family: "Avenir Next", "PingFang SC", "Helvetica Neue", sans-serif; }
+#stage { position: absolute; left: 0; right: 0; top: 0; bottom: 56px; display: flex; align-items: center; justify-content: center; }
+body.video #stage { bottom: 0; }
+canvas { display: block; }
+#bar { position: absolute; left: 0; right: 0; bottom: 0; height: 56px; display: flex; align-items: center; gap: 8px;
+  padding: 0 16px; box-sizing: border-box; background: #0d1119; border-top: 1px solid var(--line); }
+button { background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; height: 34px;
+  min-width: 36px; padding: 0 10px; font: inherit; font-size: 14px; cursor: pointer; }
+button:hover { border-color: #3a4866; }
+button.on { border-color: var(--hi); color: #fff; }
+#slider { flex: 1; accent-color: var(--hi); min-width: 80px; }
+#turnlab { font-variant-numeric: tabular-nums; min-width: 128px; text-align: right; color: var(--dim); font-size: 14px; }
+.sep { width: 1px; height: 24px; background: var(--line); margin: 0 4px; }
+#drop { position: absolute; inset: 0 0 56px 0; display: none; align-items: center; justify-content: center; color: var(--dim); font-size: 18px; }
+#drop.show { display: flex; }
+#drop .box { border: 2px dashed var(--line); border-radius: 16px; padding: 44px 64px; text-align: center; line-height: 2; }
+#drop small { font-size: 14px; }
+body.drag #drop { display: flex; background: rgba(10, 13, 19, .7); }
+body.drag #drop .box { border-color: var(--hi); color: var(--fg); }
+#tip { position: absolute; pointer-events: none; background: rgba(19, 24, 36, .96); border: 1px solid var(--line); border-radius: 6px;
+  padding: 6px 10px; font-size: 13px; line-height: 1.6; display: none; white-space: nowrap; }
+body.video #bar, body.video #tip, body.video #drop { display: none !important; }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="cv"></canvas></div>
+<div id="drop" class="show"><div class="box">把录像 JSON 拖到这里，或者 <button id="pick2">选择文件</button><br><small>裁判加 --out 写出的录像，两人到四人都行</small></div></div>
+<div id="tip"></div>
+<div id="bar">
+  <button id="bStart" title="回到开头（Home）">⏮</button>
+  <button id="bPrev" title="上一回合（←）">◀</button>
+  <button id="bPlay" title="播放 / 暂停（空格）">▶</button>
+  <button id="bNext" title="下一回合（→）">▶︎|</button>
+  <input id="slider" type="range" min="0" max="1" step="0.001" value="0">
+  <span id="turnlab">—</span>
+  <span class="sep"></span>
+  <span id="speeds"></span>
+  <span class="sep"></span>
+  <button id="bLoad">载入录像</button>
+  <input id="file" type="file" accept=".json,application/json" hidden>
+</div>
+<script src="starmap.js"></script>
+<script>
+// 星球争夺回放页。画法在 starmap.js（星球争夺视频的页面也用它）。录像格式见 ../engine/README.md。
+// 交互：拖入或选择录像；空格播放，←/→ 逐回合，Home/End 跳到头尾，悬停星球看详情。
+// 出视频：tools/render.sh star-conquest/viewer/index.html --query replay:<相对本页的路径>,tps:4,from:0 --t 0,5
+//   renderFrame(t) 显示第 from + t·tps 回合（可以是小数，回合之间连续插值）。
+// 参数：replay 录像路径；tps 每秒几回合（默认 4）；from 从第几回合起；names 选手名（用 ~ 隔开）；
+//   colors 选手颜色（十六进制不带 #，用 ~ 隔开）；hud:0 不画上方信息；glab:0 不标产量；title 改标题；ui:1 渲染时也显示控制栏。
+const Q = new URLSearchParams(location.search);
+const W = 1920, H = 1080;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+let map = null, R = null;  // 星图（starmap.js）和整理好的录像
+let pos = 0;                // 当前位置，单位：回合（第 n 回合的动画占 (n−1, n]）
+let playing = false, lastTs = null, videoMode = false;
+let tps = +(Q.get('tps') || 4);
+let sc = 1, cssScale = 1;
+// 画布上的东西都由 starmap.js 画，这里只管控制栏
+function draw() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  if (!map) { ctx.fillStyle = '#0a0d13'; ctx.fillRect(0, 0, cv.width, cv.height); return; }
+  const F = map.draw(pos, { tps, scale: sc });
+  if (!videoMode || Q.get('ui') === '1') {
+    slider.value = pos;
+    document.getElementById('turnlab').textContent = `第 ${F.turn} / ${R.d.result ? R.d.result.turns : R.nSteps} 回合`;
+    bPlay.textContent = playing ? '❚❚' : '▶';
+  }
+  return F;
+}
+
+// ---------- 尺寸 ----------
+function fit() {
+  const stage = document.getElementById('stage');
+  const aw = stage.clientWidth, ah = stage.clientHeight;
+  const cw = Math.min(aw, ah * W / H), ch = cw * H / W;
+  const dpr = videoMode ? 1 : (window.devicePixelRatio || 1);
+  cv.style.width = cw + 'px'; cv.style.height = ch + 'px';
+  cv.width = Math.round(cw * dpr); cv.height = Math.round(ch * dpr);
+  sc = cv.width / W; cssScale = cw / W;
+  draw();
+}
+window.addEventListener('resize', fit);
+
+// ---------- 载入 ----------
+function load(d, label) {
+  try {
+    map = createStarMap(cv, d, { style: Q.get('style'), names: Q.get('names'), colors: Q.get('colors'), title: Q.get('title'),
+      hud: Q.get('hud') !== '0', glab: Q.get('glab') !== '0', flab: Q.get('flab') !== '0', nlab: Q.get('nlab') !== '0' });
+    R = map.R; map.onFont = draw;
+  }
+  catch (e) { alert('读不了这个录像：' + e.message); return; }
+  document.getElementById('drop').classList.remove('show');
+  slider.max = R.nSteps;
+  pos = clamp(+(Q.get('from') || 0), 0, R.nSteps);
+  playing = false;
+  document.title = `${R.d.map || '星球争夺'}：${R.names.join(' 对 ')}`;
+  draw();
+}
+function loadText(txt, label) { let d; try { d = JSON.parse(txt); } catch (e) { alert('不是 JSON：' + e.message); return; } load(d, label); }
+function loadFile(f) { const r = new FileReader(); r.onload = () => loadText(r.result, f.name); r.readAsText(f); }
+
+// ---------- 交互 ----------
+const slider = document.getElementById('slider'), bPlay = document.getElementById('bPlay'), file = document.getElementById('file');
+slider.addEventListener('input', () => { pos = +slider.value; playing = false; draw(); });
+bPlay.onclick = () => { if (!R) return; if (pos >= R.nSteps) pos = 0; playing = !playing; lastTs = null; draw(); };
+document.getElementById('bStart').onclick = () => { pos = 0; playing = false; draw(); };
+document.getElementById('bPrev').onclick = () => step(-1);
+document.getElementById('bNext').onclick = () => step(1);
+function step(dv) { if (!R) return; playing = false; pos = clamp(dv > 0 ? Math.floor(pos + 1e-6) + 1 : Math.ceil(pos - 1e-6) - 1, 0, R.nSteps); draw(); }
+document.getElementById('bLoad').onclick = () => file.click();
+document.getElementById('pick2').onclick = () => file.click();
+file.onchange = () => { if (file.files[0]) loadFile(file.files[0]); file.value = ''; };
+const speedBox = document.getElementById('speeds');
+[1, 2, 4, 8, 16].forEach(v => {
+  const b = document.createElement('button'); b.textContent = v + ' 回合/秒'; b.dataset.v = v;
+  b.onclick = () => { tps = v; [...speedBox.children].forEach(c => c.classList.toggle('on', +c.dataset.v === tps)); };
+  if (v === tps) b.classList.add('on');
+  speedBox.appendChild(b);
+});
+window.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' && e.target.type !== 'range') return;
+  if (e.code === 'Space') { e.preventDefault(); bPlay.onclick(); }
+  else if (e.code === 'ArrowLeft') { e.preventDefault(); step(-1); }
+  else if (e.code === 'ArrowRight') { e.preventDefault(); step(1); }
+  else if (e.code === 'Home') { pos = 0; playing = false; draw(); }
+  else if (e.code === 'End' && R) { pos = R.nSteps; playing = false; draw(); }
+});
+['dragenter', 'dragover'].forEach(t => window.addEventListener(t, e => { e.preventDefault(); document.body.classList.add('drag'); }));
+['dragleave', 'drop'].forEach(t => window.addEventListener(t, e => { e.preventDefault(); if (t === 'drop' || e.relatedTarget === null) document.body.classList.remove('drag'); }));
+window.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if (f) loadFile(f); });
+// 悬停看星球
+const tip = document.getElementById('tip');
+cv.addEventListener('mousemove', e => {
+  if (!R) return;
+  const rect = cv.getBoundingClientRect();
+  const x = (e.clientX - rect.left) / cssScale, y = (e.clientY - rect.top) / cssScale;
+  const F = map.frame(pos), seatColor = map.seatColor;
+  let hit = -1;
+  R.px.forEach((P, k) => { if (Math.hypot(P.x - x, P.y - y) < P.r + 6) hit = k; });
+  if (hit < 0) { tip.style.display = 'none'; return; }
+  const pl = F.planets[hit], o = pl.owner;
+  const inbound = F.fleets.filter(f => f.b === hit);
+  const inb = inbound.length ? '<br>来袭 / 增援：' + inbound.map(f => `<span style="color:${seatColor(f.owner)}">${f.ships}</span>`).join('、') : '';
+  tip.innerHTML = `<b>${hit} 号星</b>　产量 ${R.P[hit].growth}<br>归属 <span style="color:${seatColor(o)}">${o ? R.names[o - 1] : '中立'}</span>　驻军 ${pl.ships}${inb}`;
+  tip.style.display = 'block';
+  tip.style.left = Math.min(e.clientX + 14, window.innerWidth - tip.offsetWidth - 8) + 'px';
+  tip.style.top = (e.clientY + 14) + 'px';
+});
+cv.addEventListener('mouseleave', () => tip.style.display = 'none');
+
+function loop(ts) {
+  if (videoMode) return;
+  if (playing && R) {
+    if (lastTs !== null) pos += (ts - lastTs) / 1000 * tps;
+    if (pos >= R.nSteps) { pos = R.nSteps; playing = false; }
+    draw();
+  }
+  lastTs = ts;
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+// ---------- 出视频 ----------
+// 变速：keys:秒_位置~秒_位置~…（比如 keys:0_40~2_48~5_50.5~6_60），平淡处快进、关键回合放慢（starmap.js 的 starCurve）；
+// 不给 keys 时按 from + t·tps 匀速。
+const keyCurve = starCurve(Q.get('keys'));
+window.renderFrame = function (t) {
+  if (!videoMode) { videoMode = true; if (Q.get('ui') !== '1') document.body.classList.add('video'); fit(); }
+  if (!R) return;
+  if (keyCurve) {
+    const c = keyCurve(t);
+    tps = clamp(c.v, .5, 40);   // 战斗特效的时长跟着当时的速度走
+    pos = clamp(c.p, 0, R.nSteps);
+  } else pos = clamp(+(Q.get('from') || 0) + t * tps, 0, R.nSteps);
+  draw();
+};
+if (Q.get('replay')) {
+  // 用同步请求，保证渲染脚本调 renderFrame 时录像已经在了；本地文件要浏览器允许 file:// 互访（tools/render.js 已开）
+  try { const x = new XMLHttpRequest(); x.open('GET', Q.get('replay'), false); x.send(); if (x.responseText) loadText(x.responseText, Q.get('replay')); }
+  catch (e) { console.error('载入失败：' + Q.get('replay') + '（直接双击打开时请用“载入录像”）'); }
+}
+fit();
+</script>
+</body>
+</html>

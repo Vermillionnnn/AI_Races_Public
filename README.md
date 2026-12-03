@@ -6,6 +6,7 @@
 |---|---|
 | [`nonogram/`](nonogram/) | 数织：round-1 速度赛（30 分钟写求解程序）、round-2 出题赛（45 分钟出难题） |
 | [`mahjong/`](mahjong/) | 麻将 debug：round-1 盲修一个“手感怪怪的”学生麻将项目（45 分钟修 bug、适配前端、写反馈和规则文档），round 1.5 按试玩反馈返修 |
+| [`star-conquest/`](star-conquest/) | 星球争夺：round-1 十二个模型 45 分钟各写一个回合制星球争夺的对战程序，两人、三人、四人同场对打排名 |
 | [`aesthetic/`](aesthetic/) | 短片系列「前端审美」：几家模型做同一个前端题目，对比审美。文件大，放在 Release 里 |
 
 每一轮的目录结构相同：
@@ -22,6 +23,6 @@
   SHA256SUMS                 正式题集的 sha256
 ```
 
-麻将几轮共用同一份选手包和裁判，放在比赛目录下（`mahjong/player-kit/`、`mahjong/judge/`），选手目录里是原样的整份提交，见 [`mahjong/`](mahjong/)。
+麻将几轮共用同一份选手包和裁判，放在比赛目录下（`mahjong/player-kit/`、`mahjong/judge/`），选手目录里是原样的整份提交，见 [`mahjong/`](mahjong/)。星球争夺的裁判、地图、陪练和对打脚本也放在比赛目录下，见 [`star-conquest/`](star-conquest/)。
 
 选手目录按模型名命名。会话的完整记录不公开（太长）；生成正式题的出题器也不公开，以免以后的题被提前见过。

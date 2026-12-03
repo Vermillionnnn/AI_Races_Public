@@ -1,0 +1,11 @@
+{
+  "max_turns": 300,
+  "speeds": [1, 2, 3],
+  "decay": "linear",
+  "decay_k": 15,
+  "turn_ms": 50,
+  "init_ms": 1000,
+  "growth": "logistic",
+  "capacity": 20,
+  "max_timeouts": 20
+}
